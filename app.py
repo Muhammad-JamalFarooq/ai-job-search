@@ -281,6 +281,20 @@ def collect_posts(queries: List[str], per_query: int, use_browser: bool, status)
     status.write(f"Searching Rozee.pk for {len(queries)} queries...")
     search_html = fetch_pages(search_urls, use_browser)
 
+    # Rozee fills its job list with JavaScript, so plain requests usually find no links.
+    # If that happens and Playwright is installed, switch to the headless browser.
+    if not use_browser and not any(parse_job_links(h) for h in search_html.values()):
+        try:
+            import playwright  # noqa: F401
+            status.write("No job links in the plain HTML (listings load with JavaScript). Switching to headless browser...")
+            use_browser = True
+            search_html = fetch_pages(search_urls, True)
+        except ImportError:
+            status.write(
+                "No job links in the plain HTML. Rozee loads listings with JavaScript, so a browser is needed: "
+                "run `pip install playwright` and `playwright install chromium`, then try again."
+            )
+
     posts: List[Dict[str, str]] = []
     seen = set()
     for q, url in zip(queries, search_urls):
