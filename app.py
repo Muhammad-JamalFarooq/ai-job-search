@@ -186,11 +186,16 @@ Return ONLY valid JSON with these exact keys:
 
 # -------------------------------------------------------------- Rozee access
 
+FETCH_LOG: Dict[str, str] = {}
+
+
 def _fetch_requests(url: str) -> str:
     try:
         r = requests.get(url, headers=HEADERS, timeout=25)
+        FETCH_LOG[url] = f"HTTP {r.status_code}, {len(r.text):,} chars"
         return r.text if r.status_code == 200 else ""
-    except requests.RequestException:
+    except requests.RequestException as exc:
+        FETCH_LOG[url] = f"request failed: {type(exc).__name__}"
         return ""
 
 
@@ -207,9 +212,14 @@ def _fetch_browser(urls: List[str]) -> Dict[str, str]:
             try:
                 page.goto(url, wait_until="networkidle", timeout=35000)
                 page.wait_for_timeout(1500)
+                for _ in range(3):  # trigger lazy-loaded listings
+                    page.mouse.wheel(0, 2500)
+                    page.wait_for_timeout(600)
                 pages[url] = page.content()
-            except Exception:
+                FETCH_LOG[url] = f"browser, {len(pages[url]):,} chars"
+            except Exception as exc:
                 pages[url] = ""
+                FETCH_LOG[url] = f"browser failed: {type(exc).__name__}"
         browser.close()
     return pages
 
@@ -242,6 +252,13 @@ def parse_job_links(html: str) -> List[Dict[str, str]]:
             title = re.sub(r"-jobs-\d+$", "", slug).replace("-", " ").title()
         if job_id not in found:
             found[job_id] = {"id": job_id, "title": title, "url": f"{ROZEE_BASE}/{slug}"}
+    if not found:
+        # links may sit in scripts or data attributes instead of <a> tags
+        for m in re.finditer(r"/(?:EN/)?([a-z0-9\-]+-jobs-(\d+))", html, re.IGNORECASE):
+            slug, job_id = m.group(1), m.group(2)
+            if job_id not in found and not slug.startswith("jobs-"):
+                title = re.sub(r"-jobs-\d+$", "", slug).replace("-", " ").title()
+                found[job_id] = {"id": job_id, "title": title, "url": f"{ROZEE_BASE}/{slug}"}
     return list(found.values())
 
 
@@ -267,7 +284,12 @@ def collect_posts(queries: List[str], per_query: int, use_browser: bool, status)
     posts: List[Dict[str, str]] = []
     seen = set()
     for q, url in zip(queries, search_urls):
-        links = parse_job_links(search_html.get(url, ""))
+        html = search_html.get(url, "")
+        links = parse_job_links(html)
+        status.write(f"  '{q}': {FETCH_LOG.get(url, 'no response')}, {len(links)} job links found")
+        if not links and html:
+            snippet = " ".join(BeautifulSoup(html, "html.parser").get_text(" ").split())[:300]
+            status.write(f"  Page text starts with: {snippet}")
         added = 0
         for item in links:
             if item["id"] in seen:
